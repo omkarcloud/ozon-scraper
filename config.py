@@ -27,6 +27,8 @@ RETRY_BACKOFF = 2          # seconds, multiplied by the attempt number
 OZON_PROXY = os.environ.get("OZON_PROXY") or None
 OZON_IDENTITIES = int(os.environ.get("OZON_IDENTITIES", "1"))
 OZON_EXIT_SCREEN = int(os.environ.get("OZON_EXIT_SCREEN", "3"))
+# curl_cffi's browser profile: Ozon's Antibot blocks chrome152 (curl_cffi 0.17's "chrome")
+OZON_IMPERSONATE = "chrome150"
 
 
 def ozon_proxy():
