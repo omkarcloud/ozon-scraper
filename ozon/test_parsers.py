@@ -14,7 +14,10 @@ past the end, unknown id, a search scoped to an unknown category), the
 catalog page, the category-children action
 (branch, leaf, unknown), brand pages (Apple, unknown), seller pages (live,
 closed storefront, unknown) and info modals, suggestions, and Ozon's
-antibot bodies (challenge / captcha / block, HTML and JSON). No network.
+antibot bodies (challenge / captcha / block, HTML and JSON). Added 2026-12-03
+(fetched from a Mac through ozon/fetch.py with a box mint): two product pages
+with the newer universalAspects picker and a search page whose tiles carry
+picture badges and a seller's rating. No network.
 """
 import gzip
 import json
@@ -235,6 +238,68 @@ def test_product_variants(iphone, socks):
     assert all("/wc140/" not in (o["image"] or "") for v in socks["variants"] for o in v["options"])
 
 
+def test_every_variant_from_the_variants_popup():
+    """The socks' page shows 11 colours and a "+9" tile; its pop-up lists all 20 (SKU in product_id=)."""
+    socks = page("product_universal_aspects_1574782712.json.gz")
+    link = P.all_variants_link(socks)
+    assert link.startswith("/modal/apparel-aspects?") and "product_id=1574782712" in link
+    assert P.all_variants_link(page("product_5792593898.json.gz")) is None          # webAspects: nothing hidden
+    colours, sizes = P.parse_all_variants(page("modal_all_variants_1574782712.json.gz"), 1574782712)
+    assert (colours["name"], colours["options_count"], len(colours["options"])) == ("Цвет", 20, 20)
+    assert colours["options"][0]["sku"] == 5834358869 and colours["options"][0]["price"] == 248
+    assert colours["options"][0]["link"] == "https://www.ozon.ru/product/5834358869/"
+    assert len({o["sku"] for o in colours["options"]}) == 20
+    assert [(o["sku"], o["value"], o["is_selected"]) for o in sizes["options"]] == [
+        (1574778549, "36–40 RU / 36-40", False), (1574782712, "41–45 RU / 41-45", True)]
+
+
+def test_size_fit_and_model_from_the_fit_popup():
+    """A dress's fit line opens /modal/modelParams: the buyers' verdict with its shares, and the model's size."""
+    dress = page("product_universal_aspects_3071370872.json.gz")
+    assert P.size_fit_link(dress).startswith("/modal/modelParams?") and "product_id=3071370872" in P.size_fit_link(dress)
+    assert P.size_fit_link(page("product_5792593898.json.gz")) is None
+    model, fit = P.parse_size_fit(page("modal_size_fit_3071370872.json.gz"))
+    assert model == "Размер на модели 48, Рост 170 см"
+    assert fit == {"verdict": "Соответствует", "true_to_size_percent": 78, "runs_small_percent": 12,
+                   "runs_large_percent": 11}
+    assert P.parse_size_fit({}) == (None, None)
+
+
+def test_product_brand_and_images_from_the_newer_json_ld():
+    """JSON-LD's brand became {"@type": "Brand", "name": …} and its image a list
+    (2026-12-03): the brand name, and with it the brand id from the breadcrumb,
+    came back null on every product page."""
+    socks = P.parse_product(page("product_universal_aspects_1574782712.json.gz"))
+    assert socks["brand"]["name"] == "PintoSocks" and socks["brand"]["id"] == 101132058
+    assert socks["brand"]["link"] == "https://www.ozon.ru/brand/101132058/"
+    assert P._ld_brand({"brand": "Apple"}) == "Apple" and P._ld_brand({"brand": {"@type": "Brand", "name": "Apple"}}) == "Apple"
+    assert P._ld_images({"image": ["a.jpg", "b.jpg"]}) == ["a.jpg", "b.jpg"] and P._ld_images({"image": "a.jpg"}) == ["a.jpg"]
+    assert P._ld_images({}) == []
+
+
+def test_product_variants_from_the_universal_picker():
+    """The same socks on 2026-12-03: webAspects is gone, the pickers are a
+    universalAspects strip of colour pictures (11 shown + a "+9" tile) and the
+    sizes; a dress shows letter sizes and names its chosen colour."""
+    socks = P.parse_product(page("product_universal_aspects_1574782712.json.gz"))
+    colours, sizes = socks["variants"]
+    assert (colours["name"], colours["options_count"], len(colours["options"])) == ("Цвет", 20, 11)
+    first = colours["options"][0]
+    assert first["sku"] == 5834358869 and first["price"] == 248 and first["original_price"] is None
+    assert first["link"] == "https://www.ozon.ru/product/noski-pintosocks-muzhskie-zhenskie-noski-s-printami-1-para-5834358869/"
+    assert first["image"].startswith("https://ir-20.ozone.ru/s3/") and first["is_available"] is True
+    assert (sizes["name"], sizes["key"]) == ("Размер", "size")
+    assert [(o["sku"], o["value"], o["is_selected"]) for o in sizes["options"]] == [
+        (1574778549, "36–40 RU / 36-40", False), (1574782712, "41–45 RU / 41-45", True)]
+    dress = P.parse_product(page("product_universal_aspects_3071370872.json.gz"))
+    colours, sizes = dress["variants"]
+    assert colours["options_count"] == 24
+    chosen = [o for o in colours["options"] if o["is_selected"]]
+    assert [(o["sku"], o["value"]) for o in chosen] == [(3071370872, "HCQXCL251106008")]
+    assert [o["value"] for o in sizes["options"]][:3] == ["44 RU / S", "46 RU / M", "48 RU / L"]
+    assert sizes["options_count"] == 11 and all(o["price"] is None for o in sizes["options"])
+
+
 def test_product_seller(iphone, socks):
     s = iphone["seller"]
     assert s["id"] == 2090753 and s["name"] == "Дубайский Экспресс" and s["slug"] == "dubaidutyfree"
@@ -244,6 +309,16 @@ def test_product_seller(iphone, socks):
     t = socks["seller"]
     assert t["registration_number"] == "321508100185676" and t["is_honest_sign_registered"] is True
     assert t["legal_address"] is None
+
+
+def test_split_legal_country_with_the_city():
+    """A seller in China (product 6569440911, 2026-12-04) ends its address with "CN, Wuhan"."""
+    legal, hours = P._split_legal(["Hubei Ruishen Trading Co., Ltd.", "xinzhouquzhuchengjiexinfengli65hao", "CN, Wuhan",
+                                   "Режим работы — согласно режиму работы Ozon"])
+    assert legal["legal_name"] == "Hubei Ruishen Trading Co., Ltd." and legal["country_code"] == "CN"
+    assert legal["legal_address"] == "xinzhouquzhuchengjiexinfengli65hao, CN, Wuhan"
+    assert hours == "согласно режиму работы Ozon"
+    assert P._split_legal(["ООО Ромашка", "Москва, ул. Ленина, 1", "1027700000000"])[0]["country_code"] is None
 
 
 @pytest.mark.parametrize("lines", [
@@ -314,12 +389,26 @@ def test_search_resolved_into_category():
 def test_listing_tile_shape():
     L = P.parse_listing(page("category_smartfony_price_p2.json.gz"))
     assert len(L["results"]) == 36
-    keys = {"sku", "name", "link", "image", "images", "price", "rating", "reviews_count", "brand", "stock_left",
-            "delivery_date", "is_sold_by_ozon", "has_express_delivery", "is_premium_seller", "has_price_drop",
-            "is_adult", "labels"}
+    keys = {"sku", "name", "link", "image", "images", "price", "rating", "reviews_count", "brand", "seller_rating",
+            "stock_left", "delivery_date", "is_sold_by_ozon", "has_express_delivery", "is_premium_seller",
+            "has_price_drop", "is_adult", "labels"}
     assert all(set(r) == keys for r in L["results"])
     assert all(r["price"]["currency"] == "RUB" and r["price"]["amount"] for r in L["results"])
     assert L["facets"]["price_range"]["min"] is not None and L["facets"]["brands"]
+
+
+def test_tile_store_rating_badges_and_stock_badge():
+    """'raspberry pi' page 5 on 2026-12-03: a product without reviews shows its
+    seller's rating ("4.7" + "рейтинг магазина"), which used to come back as
+    the brand "рейтинг магазина" and a "4.7" label; the picture's badges are
+    labels, and "Осталась 1 шт" is the stock when the tile has no stock line."""
+    rows = {r["sku"]: r for r in P.parse_listing(page("search_store_rating_and_badges.json.gz"))["results"]}
+    store = rows[4201227494]
+    assert (store["seller_rating"], store["rating"], store["brand"]) == (4.7, None, None)
+    assert store["labels"] == [] and store["stock_left"] == 1
+    assert rows[6169603051]["labels"] == ["Вау-цены"] and rows[6169603051]["stock_left"] == 2316
+    assert rows[5614084282]["labels"] == ["Распродажа"] and rows[5614084282]["seller_rating"] is None
+    assert all(not any(label.lower().startswith("остал") for label in r["labels"]) for r in rows.values())
 
 
 def test_plain_search_has_category_facets_not_a_path():

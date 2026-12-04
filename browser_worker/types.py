@@ -32,8 +32,19 @@ Common attributes (defaults in browser_worker.settings):
     screen          camoufox only: (min_w, max_w, min_h, max_h) browserforge
                     Screen constraint; None = from the real display (a small
                     VM console matches no fingerprint, so recipes set it)
+    device          camoufox only: the device the browser presents. "host" (the default
+                    since 2026-11-21, so every camoufox recipe gets it) = the box's own OS
+                    with one consistent GPU (camoufox_driver `device`; Temu trusted 4 of 8
+                    guests with it, 1 of 8 without); "windows" / "macos" / "linux" = that
+                    OS; None = camoufox's own random OS, the old default (google-search and
+                    reddit-web keep it until each is A/B'd)
+    main_world      camoufox only: True allows driver.evaluate(..., main_world=True)
+                    to run in the page's own JS world (camoufox's main_world_eval;
+                    temu-pages calls Temu's signed API client so). Default False
     headless        default False (headed Chrome: on Windows a real desktop,
                     on Ubuntu under Xvfb)
+    first_tab       patchright only: True works in the tab Chrome starts with instead of a
+                    second one (patchright_driver first_tab: G2's DataDome blocks new tabs)
     block_resources ("image", "font", "media") etc., or None
     block_hosts     trackers to abort, or None
     direct_hosts    hosts that bypass the proxy (static CDNs), or None
@@ -94,7 +105,10 @@ class Recipe:
     locale: Optional[str] = None     # None = derived from the exit country (both engines)
     block_images: bool = True        # camoufox: Firefox pref (block_resources "image" is Chrome-only)
     screen: Optional[tuple] = None   # camoufox: (min_w, max_w, min_h, max_h)
+    main_world: bool = False         # camoufox: allow main-world evaluate (see the module doc)
+    device: Optional[str] = "host"   # camoufox: the box's own OS + a consistent GPU (see the module doc)
     headless: bool = False
+    first_tab: bool = False        # patchright: the context's own first tab (see the module doc)
     block_resources = None
     block_hosts = None
     direct_hosts = None
@@ -143,18 +157,38 @@ class Recipe:
 
     # ---- driver construction (shared) ------------------------------------------
 
-    def launch(self, proxy: Optional[str], headless: Optional[bool] = None):
+    def locale_for(self, variant: Optional[str]) -> Optional[str]:
+        """The browser locale for a variant: the recipe's `locale` (None = derived from the exit).
+        A recipe whose storefronts each want a language of their own overrides it (Temu: English
+        per storefront, 2026-11-20)."""
+        return self.locale
+
+    def _launch_variant(self, proxy: Optional[str], variant: Optional[str]):
+        """launch() for a variant (its locale_for); a recipe (or a test) that replaces launch keeps
+        its own signature and is called as before."""
+        launch = self.launch
+        if getattr(launch, "__func__", None) is Recipe.launch:
+            return launch(proxy, variant=variant)
+        return launch(proxy)
+
+    def chrome_args_for(self, proxy: Optional[str]) -> tuple:
+        """Extra Chrome switches for a launch through `proxy` (None = the
+        box's own IP): `chrome_args` unless the recipe needs some only
+        through a proxy (google-flights: --disable-http2)."""
+        return self.chrome_args
+
+    def launch(self, proxy: Optional[str], headless: Optional[bool] = None, variant: Optional[str] = None):
         # Both drivers record a browser's processes by pid-diff around the
-        # spawn, so spawns are serialized by launch_lock.LAUNCH_LOCK.
-        # PatchrightDriver takes it itself around its spawn window only, so
-        # its exit geo lookup and native probe overlap other launches (until
-        # 2026-11-04 the whole constructor was under the lock here and a cold
-        # burst launched one at a time); CamoufoxDriver does its geoip inside
-        # the constructor, so that one is still taken here.
+        # spawn, so spawns are serialized by launch_lock.LAUNCH_LOCK. Each takes
+        # it itself around its spawn window only, so its exit lookup (and
+        # Chrome's native probe) overlap other launches (until 2026-11-04 the
+        # whole constructor was under the lock here and a cold burst launched
+        # one at a time; Camoufox's until 2026-11-30). A launch that waited
+        # too long for the window is BoxBusy, like a full box.
         headless = self.headless if headless is None else headless
+        locale = self.locale_for(variant)
         if self.engine == "camoufox":
-            with _LAUNCH_LOCK:
-                return self._launch_camoufox(proxy, headless)
+            return self._launch_camoufox(proxy, headless, locale)
         if self.engine != "patchright":
             raise RecipeError(f"{self.name}: unknown engine {self.engine!r}")
         from patchright_driver import PatchrightDriver
@@ -162,11 +196,11 @@ class Recipe:
             proxy_url=proxy, headless=headless,
             block_resources=self.block_resources, block_hosts=self.block_hosts,
             direct_hosts=self.direct_hosts, browserforge=self.browserforge,
-            timezone=self.timezone, extra_args=self.chrome_args,
+            timezone=self.timezone, extra_args=self.chrome_args_for(proxy),
             geoip_timezone=bool(proxy) and self.geoip_timezone,
-            locale=self.locale, channel=self.channel)
+            locale=locale, channel=self.channel, first_tab=self.first_tab)
 
-    def _launch_camoufox(self, proxy: Optional[str], headless: bool):
+    def _launch_camoufox(self, proxy: Optional[str], headless: bool, locale: Optional[str] = None):
         """A CamoufoxDriver (Firefox) for the recipe: geoip (timezone /
         locale / geolocation from the exit) is always on in that driver;
         the recipe's extensions, locale, image pref and screen constraint
@@ -181,10 +215,12 @@ class Recipe:
             from browserforge.fingerprints import Screen
             min_w, max_w, min_h, max_h = self.screen
             screen = Screen(min_width=min_w, max_width=max_w, min_height=min_h, max_height=max_h)
+        kwargs = {"main_world": True} if self.main_world else {}   # only when set: other recipes launch as before
+        kwargs["device"] = self.device          # always: None (camoufox's own choice) is a choice too
         return CamoufoxDriver(
-            proxy_url=proxy, headless=headless, locale=self.locale,
+            proxy_url=proxy, headless=headless, locale=locale,
             block_images=self.block_images, addons=list(self.extensions), screen=screen,
-            block_resources=self.block_resources, block_hosts=self.block_hosts)
+            block_resources=self.block_resources, block_hosts=self.block_hosts, **kwargs)
 
     def seed_url(self, variant: str) -> str:
         try:
@@ -278,7 +314,7 @@ class CookieMint(Recipe):
     def mint(self, proxy: Optional[str], variant: str = "") -> dict:
         seed = self.seed_url(variant)
         origin = _origin(seed)
-        driver = self.launch(proxy)
+        driver = self._launch_variant(proxy, variant)
         self._locale_check(driver, variant, seed)
         try:
             if self.nav_settle:
@@ -335,7 +371,7 @@ class _Kept(Recipe):
         candidates = request_candidates()
         if not candidates:
             lease = REGISTRY.acquire(self, self.key_for(proxy, session), proxy,
-                                     launch=lambda: self.launch(proxy),
+                                     launch=lambda: self._launch_variant(proxy, variant),
                                      warm=lambda d: self.warm(d, variant))
             self._locale_check(lease.driver, variant, url)
             return lease
@@ -343,7 +379,7 @@ class _Kept(Recipe):
         def launcher(i, cand_proxy):
             def launch():
                 REQUEST.chosen = i
-                return self.launch(cand_proxy)
+                return self._launch_variant(cand_proxy, variant)
             return launch
         choices = []
         for i, cand in enumerate(candidates):

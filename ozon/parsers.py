@@ -10,7 +10,8 @@ Every page Ozon's web app renders is one JSON document from
 The widgets read here (captured 2026-10-24, ozon/fixtures/, from the GKE pod
 through a box-minted identity on a datacenter exit):
 
-  product page    webProductHeading, webPrice, webGallery, webAspects,
+  product page    webProductHeading, webPrice, webGallery, webAspects (or,
+                  since late 2026 on apparel pages, universalAspects),
                   webReviewProductScore, webQuestionCount, webCurrentSeller,
                   webBrand, webShortCharacteristics, breadCrumbs,
                   webMarketingLabels, webBestSeller, webIconWithText,
@@ -333,6 +334,29 @@ def _label_items(state):
     return out
 
 
+# A tile picture's badges (2026-12-03): "Распродажа", "Цена что надо", "Вау-цены",
+# "Новинка", "+150 морковок" (points for a review), and the stock line
+# "Осталось 5 шт" / "Осталась 1 шт" on tiles that have no "5 ед осталось" text.
+_STOCK_BADGE_RE = re.compile(r"^остал(?:ось|ась|ись)\s+(\d[\d\s]*)\s*шт", re.I)
+# A product without reviews shows its seller's rating in their place (2026-12-03):
+# [<this icon> "4.7"] ["рейтинг магазина"] in one labelListV2.
+_STORE_RATING_ICON = "ic_s_kiosk_filled_compact"
+
+
+def _tile_badges(item, row):
+    """The tile picture's badges -> row labels; a stock badge fills stock_left instead."""
+    for key, badge in as_dict(item.get("tileImage")).items():
+        label = text(as_dict(badge).get("text")) if key.endswith("BadgeV2") else None
+        if not label:
+            continue
+        left = _STOCK_BADGE_RE.match(label)
+        if left:
+            if row["stock_left"] is None:
+                row["stock_left"] = count(left.group(1))
+        elif label not in row["labels"]:
+            row["labels"].append(label)
+
+
 def parse_tile(item):
     """One tileGrid item -> a product row."""
     item = as_dict(item)
@@ -348,6 +372,8 @@ def parse_tile(item):
         "rating": None,
         "reviews_count": None,
         "brand": None,
+        # the seller's rating, shown on the tile of a product that has no reviews yet
+        "seller_rating": None,
         "stock_left": None,
         "delivery_date": None,
         "is_sold_by_ozon": False,
@@ -372,7 +398,13 @@ def parse_tile(item):
             elif text(body.get("text")):
                 row["labels"].append(text(body.get("text")))
         elif kind == "labelListV2":
-            for icon, label in _label_items(state):
+            items = _label_items(state)
+            store = next((label for icon, label in items if icon == _STORE_RATING_ICON), None)
+            if store is not None:
+                # its "рейтинг магазина" text is neither a brand nor a label
+                row["seller_rating"] = rating_value(store)
+                continue
+            for icon, label in items:
                 if icon == "ic_s_star_filled_compact":
                     row["rating"] = rating_value(label)
                 elif icon == "ic_s_dialog_filled_compact":
@@ -392,6 +424,7 @@ def parse_tile(item):
     logo = g(item, "brandLogo", "logo")
     if brand_name or logo or brand_verified:
         row["brand"] = {"name": brand_name, "logo": logo, "is_verified": brand_verified}
+    _tile_badges(item, row)
     buttons = as_dict(item.get("multiButton"))
     button = as_dict(buttons.get("ozonButton") or buttons.get("expressButton"))
     cart = as_dict(button.get("addToCart"))
@@ -598,6 +631,8 @@ def _seller_slug(link):
 
 _LEGAL_ID_RE = re.compile(r"^\d{13,15}$")          # ОГРН (13) / ОГРНИП (15)
 _COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
+# A seller abroad may write its country with the city, as the last address line: "CN, Wuhan" (2026-12-04)
+_COUNTRY_CITY_RE = re.compile(r"^([A-Z]{2}),\s*\S")
 # Some sellers' cards label the lines (Weissgauff, 2026-10-26):
 # "ОГРН - 1177746995502", "Адрес - 121357, Россия, г. Москва, …" — or both on one line.
 _LEGAL_ID_ADDRESS_RE = re.compile(r"^ОГРН(?:ИП)?\s*[-–—:]\s*(\d{13,15})\s*(?:,\s*Адрес\s*[-–—:]\s*(.+))?$", re.I)
@@ -633,6 +668,9 @@ def _split_legal(lines):
         elif _COUNTRY_RE.match(line):
             legal["country_code"] = line
         else:
+            abroad = _COUNTRY_CITY_RE.match(line)
+            if abroad and not legal["country_code"]:
+                legal["country_code"] = abroad.group(1)        # the line stays in the address
             rest.append(line)
     if rest:
         legal["legal_name"] = rest[0]
@@ -642,6 +680,146 @@ def _split_legal(lines):
 
 
 def _variants(page):
+    """The variant pickers: webAspects, else the newer universalAspects."""
+    return _web_aspects(page) or _universal_aspects(page)
+
+
+# universalAspects' line under the pictures: '<span …>Цвет</span>&nbsp;Графит' (picker, chosen value)
+_ASPECT_LINE_RE = re.compile(r"^\s*<span[^>]*>(.*?)</span>(.*)$", re.S)
+# A sizeAspect has no title line; the same products' webAspects called it this (socks 1574782712, 2026-10-24)
+_SIZE_ASPECT = ("Размер", "size")
+# An option's SKU: /product/<slug>-<sku>/?… on the product page, …&product_id=<sku> in the pop-up of every variant
+_OPTION_LINK_RE = re.compile(r"^/product/(?:[^/?#]*-)?(\d{3,12})/")
+_OPTION_ID_RE = re.compile(r"[?&]product_id=(\d{3,12})(?:&|$)")
+ALL_VARIANTS_MODAL = "/modal/apparel-aspects"
+SIZE_FIT_MODAL = "/modal/modelParams"
+
+
+def _aspect_line(item):
+    """A universalAspects text item -> (picker name, chosen value), or None for other lines."""
+    line = g(item, "text", "text", "tappableText", "text", "text")
+    match = _ASPECT_LINE_RE.match(line or "")
+    return (text(html_to_text(match.group(1))), text(html_to_text(match.group(2)))) if match else None
+
+
+def _option_sku(variant):
+    """The SKU an option links to; None for the "+9" tile (it has a label and links the pop-up)."""
+    if "label" in variant:
+        return None
+    link = g(variant, "common", "refreshDeeplink") or ""
+    match = _OPTION_LINK_RE.match(link) or (_OPTION_ID_RE.search(link) if link.startswith(ALL_VARIANTS_MODAL) else None)
+    return int(match.group(1)) if match else None
+
+
+def _universal_aspects(page, current=None):
+    """Ozon's newer picker (universalAspects; apparel, shoes, jewellery: 5 of 9
+    product pages on 2026-12-03, none of them with webAspects). Items in order:
+    an imageAspect (one picture per variant, at most ~12 on the product page,
+    the last a "+9" tile for the ones not shown), the line naming that picker
+    and the chosen value ("Цвет Графит"), a sizeAspect ("44–46 RU" over "M"),
+    the fit line. The pop-up of every variant (ALL_VARIANTS_MODAL) carries the
+    same widget with no "+9" tile. Every option links to its own SKU. A
+    picture's PRICE is the Ozon-card price; its ORIGINAL_PRICE is the price
+    without the card, not webAspects' crossed-out price, so original_price
+    stays null."""
+    current = current or to_int(analytics(page).get("sku"))
+    out = []
+    for state in widgets(page, "universalAspects"):
+        items = as_list(state.get("items"))
+        for i, item in enumerate(items):
+            kind = as_dict(item).get("type")
+            if kind not in ("imageAspect", "sizeAspect"):
+                continue
+            name, key, chosen = _SIZE_ASPECT + (None,)
+            if kind == "imageAspect":
+                line = next((_aspect_line(x) for x in items[i + 1:] if _aspect_line(x)), None)
+                name, key, chosen = (line[0], None, line[1]) if line else (None, None, None)
+            options, hidden = [], 0
+            for v in as_list(g(item, kind, "variants")):
+                v = as_dict(v)
+                common = as_dict(v.get("common"))
+                sku = _option_sku(v)
+                if sku is None:
+                    hidden += count(g(v, "label", "text")) or 0          # the "+9" tile
+                    continue
+                selected = bool(common.get("isSelected")) or sku == current
+                prices = as_list(g(v, "price", "price"))
+                size, letter = text(g(v, "text", "text")), text(g(v, "subtext", "text"))
+                options.append({
+                    "sku": sku,
+                    "value": (f"{size} / {letter}" if size and letter else size) if kind == "sizeAspect"
+                    else (chosen if selected else None),
+                    "name": None,
+                    "link": refs.product_link(sku, common.get("refreshDeeplink")),
+                    "price": money(next((p.get("text") for p in prices if as_dict(p).get("textStyle") == "PRICE"), None)),
+                    "original_price": None,
+                    "image": full_image(g(v, "image", "image")),
+                    "colors": None,
+                    "is_available": not common.get("isOutOfStock"),
+                    "is_selected": selected,
+                })
+            if options:
+                out.append({"name": name, "key": key, "options_count": len(options) + hidden, "options": options})
+    return out
+
+
+def all_variants_link(page):
+    """The pop-up with every variant, when the page's picker hides some behind a "+9" tile; else None."""
+    for state in widgets(page, "universalAspects"):
+        for item in as_list(state.get("items")):
+            for v in as_list(g(item, as_dict(item).get("type") or "", "variants")):
+                link = g(v, "common", "refreshDeeplink") or ""
+                if "label" in as_dict(v) and link.startswith(ALL_VARIANTS_MODAL):
+                    return link
+    return None
+
+
+def parse_all_variants(modal, sku):
+    """The pop-up of every variant -> the variant pickers, in the shape of the product's `variants`."""
+    return _universal_aspects(modal, current=sku)
+
+
+def size_fit_link(page):
+    """The size-fit pop-up the picker's fit line opens (clothes, shoes); else None."""
+    for state in widgets(page, "universalAspects"):
+        for item in as_list(state.get("items")):
+            link = g(item, "text", "text", "tappableText", "action", "link") or ""
+            if link.startswith(SIZE_FIT_MODAL):
+                return link
+    return None
+
+
+# The size-fit pop-up's answers (2026-12-03): "Маломерит" runs small, "Большемерит" runs large.
+_FIT_ANSWERS = {"Соответствует": "true_to_size_percent", "Маломерит": "runs_small_percent",
+                "Большемерит": "runs_large_percent"}
+
+
+def parse_size_fit(modal):
+    """The size-fit pop-up -> (model_info, size_fit). model_info: the size and height of the model in the
+    pictures ("Размер на модели 48, Рост 170 см"); size_fit: the buyers' verdict from reviews with the share of
+    each answer ({"verdict": "Соответствует", "true_to_size_percent": 78, "runs_small_percent": 12,
+    "runs_large_percent": 11}). None for what the pop-up lacks."""
+    model = None
+    for state in widgets(modal, "textBlock"):
+        lines = [text(g(a, "textAtom", "text")) for a in as_list(state.get("body"))]
+        lines = [line for line in lines if line]
+        if any("на модели" in line.lower() or line.lower().startswith("рост ") for line in lines):
+            model = ", ".join(lines)
+    fit = None
+    for state in widgets(modal, "contextQuestionsStatistic"):
+        for question in as_list(state.get("questions")):
+            if text(g(question, "questionTitle", "text")) != "Соответствие размеру":
+                continue
+            fit = {"verdict": text(g(question, "answerTitle", "text")), "true_to_size_percent": None,
+                   "runs_small_percent": None, "runs_large_percent": None}
+            for answer in as_list(question.get("answers")):
+                key = _FIT_ANSWERS.get(text(g(answer, "title", "text")) or "")
+                if key:
+                    fit[key] = to_int(as_dict(answer).get("percentage"))
+    return model, fit
+
+
+def _web_aspects(page):
     out = []
     for aspect in as_list(widget(page, "webAspects").get("aspects")):
         options = []
@@ -764,10 +942,22 @@ def _videos(page):
     return out
 
 
+def _ld_brand(ld):
+    """JSON-LD's brand: "Apple" (2026-10-24) or {"@type": "Brand", "name": "Apple"} (2026-12-03)."""
+    brand = ld.get("brand")
+    return text(brand.get("name") if isinstance(brand, dict) else brand) or None
+
+
+def _ld_images(ld):
+    """JSON-LD's image: one link (2026-10-24) or the list of them (2026-12-03)."""
+    return [i for i in (ld.get("image") if isinstance(ld.get("image"), list) else [ld.get("image")])
+            if isinstance(i, str) and i]
+
+
 def _brand(page, ld):
     """Brand name (JSON-LD), its id from a brand breadcrumb
     (/category/<cat>-<id>/<brand>-<brand id>/), and webBrand's trust flags."""
-    name = text(ld.get("brand")) or None
+    name = _ld_brand(ld)
     state = widget(page, "webBrand")
     verified = None
     for item in as_list(g(state, "content", "description", "content", "text")):
@@ -819,8 +1009,8 @@ def parse_product(page1, page2=None):
         "rating": rating_value(score.get("totalScore")) or rating_value(g(ld, "aggregateRating", "ratingValue")),
         "reviews_count": reviews_count if reviews_count is not None else to_int(g(ld, "aggregateRating", "reviewCount")),
         "questions_count": count(questions) if questions and any(ch.isdigit() for ch in questions) else (0 if questions else None),
-        "image": images[0] if images else (ld.get("image") or None),
-        "images": images or ([ld["image"]] if ld.get("image") else []),
+        "image": (images or _ld_images(ld) or [None])[0],
+        "images": images or _ld_images(ld),
         "videos": _videos(page1),
         "description": description,
         "description_images": description_images,
@@ -831,7 +1021,9 @@ def parse_product(page1, page2=None):
         "other_offers": {"count": to_int(best.get("count")), "lowest_price": money(_rich_text(best.get("textRs")))}
         if best else None,
         "customs_duty_estimate": duty_amount,
+        # webModelParams left the product page in late 2026; api.py reads both from the size-fit pop-up
         "model_info": _rich_text(widget(page1, "webModelParams").get("textRs")),
+        "size_fit": None,
         "labels": [text(g(lab, "badge", "text")) for lab in as_list(widget(page1, "webMarketingLabels").get("labels"))
                    if text(g(lab, "badge", "text"))],
         "has_price_drop": bool(widgets(page1, "webPriceDecreasedCompact")),

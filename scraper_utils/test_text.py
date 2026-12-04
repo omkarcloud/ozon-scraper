@@ -28,3 +28,11 @@ def test_html_to_text():
     assert T.html_to_text("<script>x</script>y") == "y"
     assert T.html_to_text("plain &amp; simple") == "plain & simple"
     assert T.html_to_text("") is None and T.html_to_text(5) is None and T.html_to_text(None) is None
+
+
+def test_cf_email():
+    # key 0x49, then each character XOR-ed with it (what the site's pages carry)
+    assert T.cf_email("4939253c242b2c3b092c31282439252c672a2624") == "plumber@example.com"
+    assert T.cf_email("/cdn-cgi/l/email-protection#4939253c242b2c3b092c31282439252c672a2624") == "plumber@example.com"
+    assert T.cf_email("/cdn-cgi/l/email-protection") is None and T.cf_email("") is None and T.cf_email(None) is None
+    assert T.cf_email("zz") is None and T.cf_email("4920") is None and T.cf_email("493b20") is None

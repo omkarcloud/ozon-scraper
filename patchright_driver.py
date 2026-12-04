@@ -45,7 +45,17 @@ import time
 from urllib.parse import urlparse
 
 import psutil
+from patchright._impl import _sync_base
+from patchright._impl._errors import TargetClosedError
 from patchright.sync_api import sync_playwright
+
+from launch_lock import guard_dead_dispatcher
+
+# A patchright before 1.64 spins forever on an owner thread whose driver process was killed, as
+# Camoufox's playwright does (launch_lock.py); the package is not pinned, so the version is whatever
+# the image or the box installed. 1.61.2, a Chrome wedged and closed: its owner thread stayed alive in
+# page.close(); with the guard it ended. A patchright that checks the fiber itself is left alone.
+guard_dead_dispatcher(_sync_base, TargetClosedError)
 
 STARTUP_TIMEOUT = 120    # browser launch + first page
 CALL_TIMEOUT = 90        # hard ceiling per marshalled op
@@ -177,6 +187,34 @@ def _ensure_display():
         _display = Display(visible=False, size=(1920, 1080))
         _display.start()
         print("patchright: started shared Xvfb virtual display")
+
+
+# Chrome on Windows tests whether the signed-in Windows account has a blank
+# password by signing in with an empty one (password_manager_util_win.cc,
+# CheckBlankPasswordWithPrefs): a FAILED SIGN-IN in the Security log that
+# counts toward the account lockout. It skips the test when the profile's
+# "Local State" already holds the answer and the password has not changed
+# since, which a fresh patchright profile never does, so every launch on the
+# Windows box made one: 30-48 an hour, enough to lock the box user out under
+# Windows 11's default lockout (2026-11-25). Seed the answer Chrome reaches
+# itself (not blank, as of now); the browser behaves the same, minus the
+# sign-in. The stamp is a base::Time internal value: microseconds since
+# 1601-01-01, stored as a string (Chrome's int64 prefs).
+_WINDOWS_EPOCH_OFFSET_S = 11644473600
+
+
+def _seed_local_state(profile_dir, now=None):
+    if get_os() != "windows":
+        return
+    now = time.time() if now is None else now
+    stamp = int(now * 1_000_000) + _WINDOWS_EPOCH_OFFSET_S * 1_000_000
+    state = {"password_manager": {"os_password_blank": False,
+                                  "os_password_last_changed": str(stamp)}}
+    try:
+        with open(os.path.join(profile_dir, "Local State"), "w", encoding="utf-8") as f:
+            json.dump(state, f)
+    except OSError:
+        pass            # Chrome just runs its own test, as before
 
 
 def _children_since(pre_launch_pids):
@@ -742,9 +780,10 @@ def overrides_for(native, languages, timezone):
     `timezone`: {"lang", "tz"} minus whatever the host already announces
     natively. Nothing to announce (None) is never an override; an unknown
     native identity overrides everything there is. Zones compare by IANA
-    name: the boxes are always in the US, where Chrome (ICU) and the geo
-    lookup use the same canonical names (America/Chicago, America/New_York,
-    ...), so no alias handling is needed."""
+    name: Chrome (ICU) and the geo lookup use the same canonical names for
+    the boxes' places (America/Chicago for the Contabo box; Europe/Berlin
+    for the Hetzner box, a German desktop since 2026-11-24, whose US exits
+    therefore always get both overrides), so no alias handling is needed."""
     out = set()
     if languages and (not native or _lang_list(languages) != _lang_list(native.get("languages"))):
         out.add("lang")
@@ -794,8 +833,14 @@ class PatchrightDriver:
                  reset_on_release=False, browserforge=False, timezone=None,
                  channel=None, executable=None, direct_hosts=None,
                  geoip_timezone=None, block_hosts=None, extra_args=None,
-                 locale=None):
+                 locale=None, first_tab=False):
         self._headless = bool(headless)
+        # first_tab: work in the tab Chrome starts with instead of opening a
+        # second one. Opt-in per recipe: G2's DataDome blocks a page loaded in
+        # a tab opened by new_page() (0 of 20 exits, also with the first tab
+        # closed or the new one brought to the front) and serves the same
+        # Chrome in its first tab (14 of 15; Ubuntu box, 2026-12-01).
+        self._first_tab = bool(first_tab)
         # extra_args: extra Chrome switches for this driver (browser_worker
         # recipes: e.g. "--disable-http2" for Google hosts through a proxy,
         # whose h2 tunnel never answers on the Contabo box, 2026-10-22).
@@ -891,14 +936,16 @@ class PatchrightDriver:
         self._started = threading.Event()
         self._start_error = None
         self._closed = False
-        self._profile_dir = tempfile.mkdtemp(prefix="patchright-profile-")
+        self._wedged = False       # an op passed its ceiling (or the launch hung): close() kills first
         # OS processes backing this browser, recorded by pid-diff around the
         # launch. Only the spawn window (snapshot -> first page up -> diff)
         # is serialized (launch_lock.LAUNCH_LOCK, shared with camoufox); the
         # identity lookups above run concurrently with other launches.
         self._procs = []
-        from launch_lock import LAUNCH_LOCK
-        with LAUNCH_LOCK:
+        from launch_lock import spawn_window
+        with spawn_window():
+            self._profile_dir = tempfile.mkdtemp(prefix="patchright-profile-")
+            _seed_local_state(self._profile_dir)
             pre_launch = {p.pid for p in psutil.Process().children()}
             self._thread = threading.Thread(
                 target=self._main,
@@ -911,6 +958,7 @@ class PatchrightDriver:
                 # Hung or failed launch: the owner thread may be stuck inside the
                 # launch with processes already spawned — reap everything ourselves,
                 # re-diffing for processes that appeared after the snapshot above.
+                self._wedged = not started
                 self.close()
                 self._procs = _children_since(pre_launch)
                 self._force_kill()
@@ -1068,7 +1116,7 @@ class PatchrightDriver:
                 # memory. (fallback() vs continue_() never mattered: an
                 # unhandled fallback is continued from Python as well.)
                 browser.route(self._block_url_re, lambda route: route.abort())
-            page = browser.new_page()
+            page = browser.pages[0] if self._first_tab and browser.pages else browser.new_page()
             page.set_default_timeout(30000)
         except Exception as e:
             self._start_error = e
@@ -1111,6 +1159,7 @@ class PatchrightDriver:
         box = {}
         self._jobs.put((fn, done, box))
         if not done.wait(timeout):
+            self._wedged = True
             raise TimeoutError(f"patchright op timed out after {timeout}s (page wedged)")
         if "error" in box:
             raise box["error"]
@@ -1380,11 +1429,18 @@ class PatchrightDriver:
             return
         self._closed = True
         self._jobs.put(None)
+        # A wedged page op keeps the owner thread stuck inside Playwright and
+        # it never reaches the sentinel — kill the browser's process trees
+        # first, which ends the op, then wait (until 2026-11-30 the caller of
+        # a mint waited the whole 30 s before the kill).
+        if self._wedged:
+            self._force_kill()
         self._thread.join(timeout=30)
-        # A wedged page op keeps the owner thread stuck inside Playwright: it
-        # never reaches the sentinel and the join above times out — kill the
-        # browser's process trees directly.
         self._force_kill()
+        if self._thread.is_alive():
+            self._thread.join(timeout=5)
+            if self._thread.is_alive():
+                print("patchright: owner thread still alive after its browser was killed")
         shutil.rmtree(self._profile_dir, ignore_errors=True)
         with _drivers_lock:
             _drivers.discard(self)

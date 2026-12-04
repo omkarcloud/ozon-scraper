@@ -59,10 +59,41 @@ def products_search(**data):
 
 # ---- products/details ----------------------------------------------------------------
 
+# The pop-ups of a product page (clothes, shoes, jewellery) are read after it, within this many seconds in
+# all: every variant when the picker hides some ("+9"), and the size fit with the model's measurements.
+MODAL_SECONDS = 6
+
+
 def _product_details(product):
     page1, page2 = fetch.fetch_product(product)
     record = parsers.parse_product(page1, page2)
-    return DontCache(record) if page2 is None else record
+    complete = page2 is not None
+    variants_link, fit_link = parsers.all_variants_link(page1), parsers.size_fit_link(page1)
+    if variants_link or fit_link:
+        with fetch.answer_within(MODAL_SECONDS):
+            if variants_link:
+                modal = _modal(variants_link, product, "variants")
+                every = parsers.parse_all_variants(modal, record["sku"]) if modal else None
+                record["variants"] = every or record["variants"]
+                complete = complete and bool(every)
+            if fit_link:
+                modal = _modal(fit_link, product, "size fit")
+                if modal:
+                    model, fit = parsers.parse_size_fit(modal)
+                    record["model_info"] = record["model_info"] or model
+                    record["size_fit"] = fit
+                complete = complete and modal is not None
+    # a page or a pop-up that failed is served without its part, and not cached: the next call tries again
+    return record if complete else DontCache(record)
+
+
+def _modal(link, product, what):
+    """One pop-up page, or None when it fails (the product is served without what it adds)."""
+    try:
+        return fetch.fetch_page(link, what=f"product {product} ({what})")
+    except (fetch.OzonUpstreamError, fetch.OzonBadRequest, fetch.OzonNotFound) as e:
+        print(f"ozon: product {product}: the {what} pop-up failed, served without it: {e}")
+        return None
 
 
 def products_details(**data):

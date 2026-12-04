@@ -161,3 +161,24 @@ def html_to_text(value):
     out = re.sub(r"\n{3,}", "\n\n", out)
     out = re.sub(r"\n\n(- )", r"\n\1", out).strip()   # list items stay tight
     return out or None
+
+
+# ---- protected emails ----------------------------------------------------------------------
+
+_CF_EMAIL_RE = re.compile(r"(?:email-protection#)?([0-9a-fA-F]{6,})\s*$")
+
+
+def cf_email(value):
+    """The address Cloudflare's email protection hides: the hex text of a
+    `data-cfemail` attribute, or a `/cdn-cgi/l/email-protection#<hex>` link
+    -> 'name@example.com'. None for None, for a link with no hex, and for
+    anything that does not decode to an address."""
+    match = _CF_EMAIL_RE.search(value) if isinstance(value, str) else None
+    if not match or len(match.group(1)) % 2:
+        return None
+    raw = bytes.fromhex(match.group(1))
+    try:
+        address = bytes(b ^ raw[0] for b in raw[1:]).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return address if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address) else None

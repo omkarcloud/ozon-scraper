@@ -1,3 +1,4 @@
+pillow
 bottle
 cheroot
 curl_cffi
