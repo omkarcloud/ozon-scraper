@@ -3,7 +3,7 @@
     python run.py            # http://localhost:8000
     PORT=9000 python run.py  # another port
 
-Then:  curl "http://localhost:8000/products/details?product=3215946988"
+Then:  curl "http://localhost:8000/products/details?product=634752702"
 """
 import bottle
 from cheroot import wsgi
@@ -15,7 +15,7 @@ import routes  # noqa: F401  (mounts the routes on bottle's default app)
 def main():
     app = bottle.default_app()
     print(f"Ozon Scraper listening on http://localhost:{config.PORT}/")
-    print(f"Try:  curl \"http://localhost:{config.PORT}/products/details?product=3215946988\"")
+    print(f"Try:  curl \"http://localhost:{config.PORT}/products/details?product=634752702\"")
     server = wsgi.Server(("0.0.0.0", config.PORT), app, server_name="ozon-scraper", numthreads=16)
     try:
         server.start()

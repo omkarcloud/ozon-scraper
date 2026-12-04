@@ -23,11 +23,11 @@ def save(name, data):
 
 if __name__ == "__main__":
     # a SKU or any ozon.ru product link
-    save("product_3215946988.json", products_details(product=3215946988))
+    save("product_634752702.json", products_details(product=634752702))
 
     # 8 products per page by popularity, 36 when sorted by price or discount
     save("search_raspberry_pi.json", products_search(query="raspberry pi", page=1, sort="popular",
                                                      min_price=None, max_price=None, category=None))
 
     # 30 reviews per page with photos, videos and the variant bought
-    save("reviews_3215946988.json", products_reviews(product=3215946988, page=1, sort="most_helpful"))
+    save("reviews_634752702.json", products_reviews(product=634752702, page=1, sort="most_helpful"))

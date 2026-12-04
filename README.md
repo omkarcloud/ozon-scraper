@@ -4,7 +4,7 @@ Ozon Scraper is a **free and open-source** scraper that gets you **unlimited** d
 
 ## ✨ What Can I Get?
 
-- 🛍️ **Full details on any of Ozon's millions of products** — card & regular prices, stock, every spec, variants, videos & seller
+- 🛍️ **Full details on any of Ozon's millions of products** — card & regular prices, stock, every spec, every variant, videos, seller & the size fit of clothes
 - 🔍 **Search & browse all 29 departments** — sort by price, rating or discount, with price filters, brands & sellers
 - ⭐ **Every review & buyer question** — photos, videos, pros & cons, rating breakdown & seller answers
 - 🏪 **Full seller & brand profiles** — ratings, orders, followers, legal entity & every storefront product
@@ -13,31 +13,31 @@ Ozon Scraper is a **free and open-source** scraper that gets you **unlimited** d
 
 ```json
 {
-  "sku": 3215946988,
-  "name": "Колье Swarovski MATRIX 5681800",
-  "link": "https://www.ozon.ru/product/kole-swarovski-matrix-5681800-3215946988/",
-  "brand": { "name": "Swarovski", "id": 17982501, "is_verified": true, "is_original": true },
-  "category": { "id": 17027, "name": "Колье, ожерелья и бусы", "link": "https://www.ozon.ru/category/kole-i-ozherelya-bizhuternye-zhenskie-17027/" },
-  "price": { "amount": 29044, "card_amount": 26140, "original_amount": 84169, "discount_percent": 68, "currency": "RUB" },
+  "sku": 634752702,
+  "name": "Колье на шею из серебра 925 пробы с фианитами",
+  "link": "https://www.ozon.ru/product/kole-na-sheyu-iz-serebra-925-proby-s-fianitami-634752702/",
+  "brand": { "name": "SOKOLOV", "id": 136571558, "is_verified": true, "is_original": false },
+  "category": { "id": 39633, "name": "Колье и ожерелья", "link": "https://www.ozon.ru/category/serebryanye-kole-i-ozherelya-39633/" },
+  "price": { "amount": 2295, "card_amount": 2110, "original_amount": 4780, "discount_percent": 55, "currency": "RUB" },
   "is_available": true,
   "rating": 4.9,
-  "reviews_count": 30,
-  "questions_count": 13,
-  "image": "https://ir-20.ozone.ru/s3/multimedia-1-f/8606485527.jpg",
+  "reviews_count": 1968,
+  "questions_count": 31,
+  "image": "https://ir-20.ozone.ru/s3/multimedia-1-y/7118704546.jpg",
   "videos": [
-    { "link": "https://v-1.ozone.ru/vod/video-70/01KD6320PFNS9TM6JE4ZZSKMXZ/asset_1_h264.mp4?type=pdp", "cover": "https://ir-20.ozone.ru/s3/video-70/01KD6320PFNS9TM6JE4ZZSKMXZ/cover/cover.jpg" }
+    { "link": "https://v-1.ozone.ru/vod/video-67/01JSPQNAT21V49SSMW4FZW42B2/asset_2_h264.mp4?type=pdp", "cover": "https://ir-20.ozone.ru/s3/video-67/01JSPQNAT21V49SSMW4FZW42B2/cover/cover.jpg" }
   ],
-  "description": "Колье Swarovski Matrix Tennis Necklace (арт. 5681800) из коллекции Matrix Tennis создано, чтобы завораживать и придавать образу сияние...",
+  "description": "Колье на шею из серебра 925 пробы с фианитами от бренда SOKOLOV это стильное и элегантное украшение...",
   "characteristics": [
-    { "key": "Gem", "name": "Вставка", "values": ["Кристаллы swarovski"] },
-    { "key": "Country", "name": "Страна-изготовитель", "values": ["Австрия"] }
+    { "key": "Gem", "name": "Вставка", "values": ["Фианит"] },
+    { "key": "Country", "name": "Страна-изготовитель", "values": ["Россия"] }
   ],
   "variants": [
-    { "name": "Цвет", "key": "Color", "options_count": 87, "options": [{ "sku": 2324450892, "name": "Колье Swarovski 5487069", "price": 8821, "is_available": true }] }
+    { "name": "Размер изделия", "key": "RingSize", "options_count": 2, "options": [{ "sku": 1692981236, "value": "38-42", "price": 2110, "is_available": true }] }
   ],
-  "seller": { "id": 2586238, "name": "CityWatches", "rating": 4.9, "orders_count": 3000, "legal_name": "ИП Хромов Александр Кириллович" },
-  "other_offers": { "count": 4, "lowest_price": 9033 },
-  "hashtags": ["#колье", "#swarovski"]
+  "seller": { "id": 114043, "name": "SOKOLOV", "rating": 4.9, "orders_count": 10500000, "legal_name": "АО \"ЛАКСА ТРЕЙДИНГ\"", "registration_number": "1207700478259" },
+  "labels": ["Постоплата", "Цена что надо"],
+  "hashtags": ["#колье_женское", "#колье_серебро_925"]
 }
 ```
 
@@ -59,26 +59,26 @@ python run.py
 
 3️⃣ Get your first data:
 ```bash
-curl "http://localhost:8000/products/details?product=3215946988"
+curl "http://localhost:8000/products/details?product=634752702"
 ```
 
 ```json
 {
-  "sku": 3215946988,
-  "name": "Колье Swarovski MATRIX 5681800",
-  "link": "https://www.ozon.ru/product/kole-swarovski-matrix-5681800-3215946988/",
-  "brand": { "name": "Swarovski", "id": 17982501, "is_verified": true, "is_original": true },
-  "category": { "id": 17027, "name": "Колье, ожерелья и бусы" },
-  "price": { "amount": 29044, "card_amount": 26140, "original_amount": 84169, "discount_percent": 68, "currency": "RUB" },
+  "sku": 634752702,
+  "name": "Колье на шею из серебра 925 пробы с фианитами",
+  "link": "https://www.ozon.ru/product/kole-na-sheyu-iz-serebra-925-proby-s-fianitami-634752702/",
+  "brand": { "name": "SOKOLOV", "id": 136571558, "is_verified": true, "is_original": false },
+  "category": { "id": 39633, "name": "Колье и ожерелья" },
+  "price": { "amount": 2295, "card_amount": 2110, "original_amount": 4780, "discount_percent": 55, "currency": "RUB" },
   "is_available": true,
   "rating": 4.9,
-  "reviews_count": 30,
-  "questions_count": 13,
+  "reviews_count": 1968,
+  "questions_count": 31,
   "characteristics": [
-    { "key": "Material", "name": "Материал", "values": ["Металл"] },
+    { "key": "MetalSample", "name": "Проба", "values": ["925"] },
     { "key": "CoverAdornment", "name": "Покрытие", "values": ["Родирование"] }
   ],
-  "seller": { "id": 2586238, "name": "CityWatches", "rating": 4.9, "orders_count": 3000 }
+  "seller": { "id": 114043, "name": "SOKOLOV", "rating": 4.9, "orders_count": 10500000 }
 }
 ```
 
@@ -90,7 +90,7 @@ All 10 endpoints are now live at `http://localhost:8000`.
 
 | Endpoint | Path | Returns |
 |---|---|---|
-| Product Details | `/products/details` | Prices, stock, specs, variants, description and seller in one call |
+| Product Details | `/products/details` | Prices, stock, specs, every variant, size fit and seller in one call |
 | Search Products | `/products/search` | 8–36 products per page, sortable, with price filters |
 | Search Suggestions | `/search/suggestions` | Typeahead phrases plus matching categories and brands |
 | Product Reviews | `/products/reviews` | 30 reviews per page with photos, videos, pros and cons |
@@ -115,7 +115,7 @@ import requests
 # generated by the playground, host swapped for the local API
 response = requests.get(
     "http://localhost:8000/products/details",
-    params={"product": "3215946988"},
+    params={"product": "634752702"},
 )
 print(response.json())
 ```
